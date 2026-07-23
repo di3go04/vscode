@@ -200,7 +200,6 @@ export class CopilotSlashCommandCompletionProvider implements IAgentHostCompleti
 			for (const item of getCopilotConfigSlashCommandItems(typed, configState)) {
 				completionItems.push({
 					insertText: item.insertText,
-					label: item.label,
 					rangeStart,
 					rangeEnd,
 					attachment: {
@@ -217,7 +216,7 @@ export class CopilotSlashCommandCompletionProvider implements IAgentHostCompleti
 			}
 		}
 
-		return completionItems.sort((a, b) => (a.label ?? a.insertText).localeCompare(b.label ?? b.insertText));
+		return completionItems.sort((a, b) => (a.attachment.label ?? a.insertText).localeCompare(b.attachment.label ?? b.insertText));
 	}
 }
 

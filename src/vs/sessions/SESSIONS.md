@@ -154,16 +154,16 @@ Each `IChat` exposes `interactivity: IObservable<ChatInteractivity>` — a provi
 
 In the agent host, the real producer of read-only chats is **subagent (worker) chats**: when an agent's tool spawns a subagent, `AgentSideEffects._handleSubagentStarted` (`src/vs/platform/agentHost/node/agentSideEffects.ts`) calls `stateManager.addChat(...)` with `interactivity: ChatInteractivity.ReadOnly` and an `origin` of `{ kind: Tool, ... }`. The lead chat stays `Full` (the user steers the agent there) while the subagent chat is observable but read-only. The interactivity flows on the protocol `ChatSummary` into `applyChatCatalog` and through the provider-agnostic `IChat.interactivity` mapping above.
 
-**Surfacing subagent chats as tabs.** Subagent chats are surfaced as read-only peer tabs (in addition to the inline `ChatSubagentContentPart` rendering in the parent chat). Two pieces make this work:
+**Surfacing subagent chats as tabs.** Subagent chats are hidden from the tab strip by default, but can be surfaced as read-only peer tabs (in addition to the inline `ChatSubagentContentPart` rendering in the parent chat). Two pieces make this work:
 
-- `applyChatCatalog` (`baseAgentHostSessionsProvider.ts`) surfaces a non-default chat as a peer when the session supports multiple chats (`copilotcli`) **or** the chat is a subagent (`origin.kind === Tool`). So subagent chats appear as peers even in single-chat session types (e.g. `claude`), while ordinary user/fork peers still require multi-chat support.
-- `chatCompositeBar` renders those tabs (it no longer filters out `origin.kind === Tool` chats) but keeps the trailing **New Chat** action gated to `capabilities.supportsMultipleChats`, so single-chat sessions that merely host a subagent don't expose chat creation.
+- `applyChatCatalog` (`baseAgentHostSessionsProvider.ts`) surfaces a non-default chat as a peer when the session supports multiple chats (`copilotcli`) **or** the chat is a subagent (`origin.kind === Tool`). So subagent chats exist in the peer-chat catalog even in single-chat session types (e.g. `claude`), while ordinary user/fork/side-chat peers still require the usual session support.
+- `VisibleSession` keeps tool-origin chats out of `visibleChatTabs` until the user explicitly opens one (for example from the transcript pill or the **Conversations** menu). `chatCompositeBar` renders whatever is in `visibleChatTabs`, so user-created peers such as side chats behave like ordinary tabs while subagents stay hidden/read-only by default. The trailing **New Chat** action remains gated to `capabilities.supportsMultipleChats`, so single-chat sessions that merely host a subagent don't expose chat creation.
 
 Subagent chats **persist** in the session catalog after the subagent completes (completion only marks the chat's turn complete; the chat is removed only when the whole session is disposed), so the read-only tab stays reviewable for the lifetime of the session.
 
 **Opening a subagent chat from the transcript.** The inline subagent block (`ChatSubagentContentPart`) renders a small pill (`OpenSubagentChatActionViewItem`) that reveals the subagent's read-only tab. The pill is inserted at the **start** of the subagent header row (before the streaming title) so it keeps a fixed position instead of shifting as the title grows; its label reactively shows the **subagent chat's own title** (resolved from the forwarded chat resource via `findSubagentChat`), so in the Agents window the duplicate inline header title is hidden (single chip — the pill is only contributed there, so the CSS is scoped to `.agent-sessions-workbench`). No agent-name phrase is rendered before the pill. The pill itself is a standalone chip styled like the chat file/diff pill (`chat-codeblock-pill-widget`) — a colorless, bordered chip rather than a filled button (`OpenSubagentChatActionViewItem` extends `BaseActionViewItem` and renders its own DOM, avoiding the meta-button's inline-style foreground that CSS can't override) — with a leading conversation icon by default, swapped for a **spinner** while the subagent is still running. The running state is driven by the pill's own `chat-subagent-running` class, which `OpenSubagentChatActionViewItem` toggles reactively from the resolved subagent chat's own `SessionStatus.InProgress` status (the same `findSubagentChat` autorun that resolves the title); the enclosing `.chat-subagent-part`'s `chat-thinking-active` class is kept only as a CSS fallback because the spawning tool call completes as soon as the subagent is dispatched, so it stops early while the worker keeps running (see `media/openSubagentChat.css`). The subagent chat resource is carried to the widget on `IChatSubagentToolInvocationData.chatResource` (populated in `stateToProgressAdapter` from `ToolResultSubagentContent.resource`). Because the chat widget is provider-agnostic and lower-layer, the link invokes the plain-string command `CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID` (`workbench.action.chat.openAgentHostChat`) with the subagent chat URI; the sessions layer registers the handler (`openSubagentChat.ts`), which derives the chatId from the URI (handling the AHP, synthetic-fragment, and backend-path forms), finds the matching surfaced peer across the visible sessions, and calls `sessionsService.openChat` to activate the tab. The command no-ops when no handler is registered (e.g. the widget hosted outside the Agents window).
 
-**Restoring subagent chats.** Subagent chats are in-memory only; on restart the agent host restores them as separate sessions but no longer re-adds them to the parent catalog. `AgentService._registerRestoredSubagent` mirrors the live `_handleSubagentStarted` flow on restore — it re-adds the subagent to the parent session's catalog (same `ahp-chat://subagent/...` chat URI, `origin: Tool`, `interactivity: ReadOnly`, restored turns) so it reappears as a read-only tab.
+**Restoring subagent chats.** Subagent chats are in-memory only; on restart the agent host restores them as separate sessions but no longer re-adds them to the parent catalog. `AgentService._registerRestoredSubagent` mirrors the live `_handleSubagentStarted` flow on restore — it re-adds the subagent to the parent session's catalog (same `ahp-chat://subagent/...` chat URI, `origin: Tool`, `interactivity: ReadOnly`, restored turns) so it remains available to reopen as a read-only tab.
 
 **Subagents in the Chats menu.** Subagents spawned by the **currently-active** chat are shown as a separate group (`2_subagents`) at the bottom of the **Chats** (Conversations) submenu, below the session's regular chats (`1_chats`); a separator divides the two groups. Per-chat association uses `IChatOrigin.parentChat` — the sessions-layer origin carries the spawning chat's resource (mapped from the protocol `ChatOrigin.chat` by the agent host provider's `_resolveParentChatResource`) — so the group changes as the active chat changes. Selecting a subagent entry toggles its read-only tab open/closed like any other chat entry. The entries are populated per session by `SessionConversationsMenuContribution` (only when the active chat has subagents). Subagents on their own do **not** show the chat tab strip: `IActiveSession.shouldShowChatTabs` is shown only when there is more than one visible tab (e.g. a subagent explicitly opened as a tab alongside the main chat) — a subagent that has not been opened as a tab is ignored. The **Chats** menu is always surfaced in the **session header meta row** (at the end of the pills), independent of the strip's visibility, kept available by `SessionActiveChatHasSubagentsContext` even when the parent is the only committed chat.
 
@@ -497,23 +497,22 @@ refinement, so it costs at most one small-model call, and a concurrent manual
 A **side chat** is a peer chat branched from an existing chat's latest turn
 to ask an unrelated, "by the way" question without polluting the source
 conversation. Unlike a fork (which continues the same line of work as a new
-chat), a side chat is surfaced in a dedicated, provider-agnostic **Side Chat**
-editor tab rather than the normal conversation tab strip — see
-[LAYOUT.md](LAYOUT.md#side-chat-editor-tab).
+chat), a side chat is meant for a tangential question, but it still reuses the
+same ordinary peer-chat surfaces as any other user-created chat.
 
 Capability: `ISessionCapabilities.supportsSideChat`, derived by the agent host
 provider from `agentCapabilities.multipleChats.sideChat` (mirroring
 `supportsMultipleChats`/`fork`). Only providers with a complete side-chat
 context/restore implementation advertise it (currently Claude and Copilot).
 
-Origin: side chats carry `IChat.origin.kind === ChatOriginKind.SideChat`. Like
-subagent (`Tool`) chats, side-chat peers are **excluded** from the normal
-sessions surfaces that assume a user-facing conversation: the chat tab strip
-(`shouldShowChatTabs`/`openChats`), the **Conversations** menu
-(`SessionConversationsMenuContribution`), the active-chat fallback when closing
-a chat, and `committedChatCount` (so a session with only a main chat plus side
-chats does not appear to "support multiple chats" in the UI). They still
-appear in `ISession.chats` so the Side Chat editor can find them.
+Origin: side chats carry `IChat.origin.kind === ChatOriginKind.SideChat`.
+Unlike subagent (`Tool`) chats, side chats participate in the normal
+user-facing peer-chat surfaces: the chat tab strip
+(`shouldShowChatTabs`/`visibleChatTabs`), the **Conversations** menu
+(`SessionConversationsMenuContribution`), the chats picker, close/reopen, the
+active-chat fallback, and `committedChatCount`. Tool-origin subagents remain
+the special case: they stay hidden/read-only by default and surface only when
+explicitly opened.
 
 Creation: `ISessionsManagementService.createSideChatInSession(session,
 sourceChat, turnId)` → `ISessionsProvider.createSideChat`. The service throws
@@ -531,7 +530,7 @@ tangential question with the same context as the turn it branched from.
 The host records the `SideChat` origin but does not mutate the first user
 message. Claude and Copilot use their SDK fork primitives to inherit source
 context privately, persist the inherited-prefix length in providerData, and
-filter those inherited turns from `getMessages()` so the Side Chat editor only
+filter those inherited turns from `getMessages()` so the side chat only
 shows turns authored in that side chat.
 
 Invocation: the `/btw` slash command (registered against the core
@@ -547,20 +546,19 @@ queueing or steering it behind an active source turn. It anchors to the source
 chat's latest request, including an in-progress turn; only a chat with no turns
 shows a localized warning.
 Each invocation creates a **fresh** side chat (there is no "reuse the last side
-chat" behavior). After creating the chat, it opens/focuses the singleton Side
-Chat editor tab (`IEditorService.openEditor(SideChatEditorInput)`) and, if the user typed
-text after `/btw `, sends it as a background request
-(`sessionsManagementService.sendRequest(session, sideChat, { query, background:
-true })`) so the Side Chat editor's `ChatWidget` shows the request without
-navigating away from the source chat.
+chat" behavior). After creating the chat, it activates that peer chat through
+the normal `ISessionsService.openChat(session, sideChat.resource)` flow so the
+standard session/chat focus behavior applies, then sends the prompt on that
+chat through the normal foreground send path.
 
 The agent host accepts the anchor when it is either in `turns` or
 `activeTurn`. Claude and Copilot serialize side-chat creation on the new chat's
 key rather than the source session's send key, allowing their native fork
 primitive to snapshot all provider transcript/events written up to that moment
-while the source turn continues. Native Copilot forks do not persist streamed
-assistant deltas before the final assistant message, so AgentService separately
-captures the active turn's user-visible markdown (bounded to 20,000 characters).
+while the source turn continues. Native Copilot forks do not persist an active turn until it reaches the backing
+transcript, so AgentService separately snapshots the active turn's user request
+plus any user-visible assistant markdown already streamed (both bounded to
+20,000 characters).
 The provider wraps the first SDK prompt in a private `<side-chat-context>`
 block. Every side chat receives the succinct instruction: "Prefer explanation
 over action; do not make changes or carry out work unless the user explicitly
